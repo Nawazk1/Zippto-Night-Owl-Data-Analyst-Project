@@ -11,9 +11,7 @@ node_modules
 dist
 dist-ssr
 *.local
-.env
-.env.*
-!.env.example
+public/data/*-aggregate.json
 
 # Editor directories and files
 .vscode/*

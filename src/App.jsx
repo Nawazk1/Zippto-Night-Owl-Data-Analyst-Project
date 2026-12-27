@@ -38,8 +38,10 @@ import {
 import {
   averageField,
   booleanValue,
+  countOrders,
   filterOrders,
   groupRows,
+  hydrateAggregate,
   numberValue,
   orderDate,
   rateFor,
@@ -179,6 +181,17 @@ function loadCsv(source, byteSize, onProgress) {
       })
     }).catch(reject)
   })
+}
+
+async function loadAggregate(source, onProgress) {
+  const response = await fetch(source)
+  if (!response.ok) throw new Error(`Aggregate request failed (${response.status}): ${source}`)
+  onProgress(45)
+  const payload = await response.json()
+  onProgress(70)
+  const rows = hydrateAggregate(payload)
+  onProgress(100)
+  return rows
 }
 
 function uniqueValues(rows, field, fallback = '') {
@@ -336,6 +349,12 @@ function App() {
   const [activePage, setActivePage] = useState('overview')
   const [orderRows, setOrderRows] = useState([])
   const [experimentRows, setExperimentRows] = useState([])
+  const [rawOrderRows, setRawOrderRows] = useState([])
+  const [rawExperimentRows, setRawExperimentRows] = useState([])
+  const [rawOrderLoaded, setRawOrderLoaded] = useState(false)
+  const [rawExperimentLoaded, setRawExperimentLoaded] = useState(false)
+  const [rawExplorerLoading, setRawExplorerLoading] = useState(false)
+  const [rawExplorerError, setRawExplorerError] = useState('')
   const [filters, setFilters] = useState(INITIAL_FILTERS)
   const [darkMode, setDarkMode] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -351,6 +370,7 @@ function App() {
   const [pageNumber, setPageNumber] = useState(1)
   const [pageSize, setPageSize] = useState(50)
   const started = useRef(false)
+  const rawLoadStarted = useRef(false)
   const orderUploadRef = useRef(null)
   const experimentUploadRef = useRef(null)
 
@@ -358,12 +378,11 @@ function App() {
     if (started.current) return
     started.current = true
     Promise.all([
-      loadCsv(new URL(`${import.meta.env.BASE_URL}data/dashboard_orders.csv`, window.location.href).href, 34286695, (value) => setProgress((current) => ({ ...current, orders: value }))),
-      loadCsv(new URL(`${import.meta.env.BASE_URL}data/dashboard_experiment.csv`, window.location.href).href, 7215492, (value) => setProgress((current) => ({ ...current, experiment: value }))),
+      loadAggregate(new URL(`${import.meta.env.BASE_URL}data/orders-aggregate.json`, window.location.href).href, (value) => setProgress((current) => ({ ...current, orders: value }))),
+      loadAggregate(new URL(`${import.meta.env.BASE_URL}data/experiment-aggregate.json`, window.location.href).href, (value) => setProgress((current) => ({ ...current, experiment: value }))),
     ]).then(([orders, experiment]) => {
-      setOrderRows(orders.rows)
-      setExperimentRows(experiment.rows)
-      setParseWarnings({ orders: orders.errors.length, experiment: experiment.errors.length })
+      setOrderRows(orders)
+      setExperimentRows(experiment)
       setLoading(false)
     }).catch((error) => {
       setLoadError(error.message || 'The CSV files could not be loaded.')
@@ -371,12 +390,32 @@ function App() {
     })
   }, [])
 
+  useEffect(() => {
+    if (activePage !== 'explorer' || rawLoadStarted.current || (rawOrderLoaded && rawExperimentLoaded)) return
+    rawLoadStarted.current = true
+    setRawExplorerLoading(true)
+    setRawExplorerError('')
+    Promise.all([
+      rawOrderLoaded ? Promise.resolve({ rows: rawOrderRows, errors: [] }) : loadCsv(new URL(`${import.meta.env.BASE_URL}data/dashboard_orders.csv`, window.location.href).href, 34286695, (value) => setProgress((current) => ({ ...current, orders: value }))),
+      rawExperimentLoaded ? Promise.resolve({ rows: rawExperimentRows, errors: [] }) : loadCsv(new URL(`${import.meta.env.BASE_URL}data/dashboard_experiment.csv`, window.location.href).href, 7215492, (value) => setProgress((current) => ({ ...current, experiment: value }))),
+    ]).then(([orders, experiment]) => {
+      setRawOrderRows(orders.rows)
+      setRawExperimentRows(experiment.rows)
+      setRawOrderLoaded(true)
+      setRawExperimentLoaded(true)
+      setParseWarnings({ orders: orders.errors.length, experiment: experiment.errors.length })
+    }).catch((error) => {
+      setRawExplorerError(error.message || 'Could not load raw CSV files.')
+      rawLoadStarted.current = false
+    }).finally(() => setRawExplorerLoading(false))
+  }, [activePage, rawOrderLoaded, rawExperimentLoaded, rawOrderRows, rawExperimentRows])
+
   const options = useMemo(() => collectOptions(orderRows), [orderRows])
   const filteredOrders = useMemo(() => filterOrders(orderRows, filters), [orderRows, filters])
-  const explorerOrders = useMemo(() => activePage === 'explorer' ? filterOrders(orderRows, filters, true) : [], [activePage, orderRows, filters])
+  const explorerOrders = useMemo(() => activePage === 'explorer' && rawOrderLoaded ? filterOrders(rawOrderRows, filters, true) : [], [activePage, rawOrderLoaded, rawOrderRows, filters])
   const filteredExperiment = useMemo(() => activePage === 'experiment' ? filterOrders(experimentRows, filters).filter((row) => !filters.experimentGroup || row.experiment_group === filters.experimentGroup) : [], [activePage, experimentRows, filters])
   const kpis = useMemo(() => summarizeOrders(filteredOrders), [filteredOrders])
-  const dataQuality = useMemo(() => orderRows.length ? validateData(orderRows, experimentRows) : null, [orderRows, experimentRows])
+  const dataQuality = useMemo(() => rawOrderLoaded && rawExperimentLoaded ? validateData(rawOrderRows, rawExperimentRows) : null, [rawOrderLoaded, rawExperimentLoaded, rawOrderRows, rawExperimentRows])
   const pageCopy = PAGE_COPY[activePage]
 
   async function handleUpload(event, type) {
@@ -390,9 +429,13 @@ function App() {
       const result = await loadCsv(file, file.size, (value) => setProgress((current) => ({ ...current, [type]: value })))
       if (type === 'orders') {
         setOrderRows(result.rows)
+        setRawOrderRows(result.rows)
+        setRawOrderLoaded(true)
         setParseWarnings((current) => ({ ...current, orders: result.errors.length }))
       } else {
         setExperimentRows(result.rows)
+        setRawExperimentRows(result.rows)
+        setRawExperimentLoaded(true)
         setParseWarnings((current) => ({ ...current, experiment: result.errors.length }))
       }
     } catch (error) {
@@ -425,23 +468,31 @@ function App() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
-  const dailyTrend = useMemo(() => ['overview', 'sales'].includes(activePage) ? groupRows(filteredOrders, orderDate, (group) => ({ gmv: sumField(group, 'gmv'), orders: group.length })).filter((row) => row.key).sort((left, right) => left.key.localeCompare(right.key)) : [], [activePage, filteredOrders])
+  const dailyTrend = useMemo(() => ['overview', 'sales'].includes(activePage) ? groupRows(filteredOrders, orderDate, (group) => ({ gmv: sumField(group, 'gmv'), orders: countOrders(group) })).filter((row) => row.key).sort((left, right) => left.key.localeCompare(right.key)) : [], [activePage, filteredOrders])
   const cityData = useMemo(() => ['overview', 'sales', 'delivery', 'cities'].includes(activePage) ? citySummary(filteredOrders) : [], [activePage, filteredOrders])
-  const hourlyData = useMemo(() => ['overview', 'delivery'].includes(activePage) ? groupRows(filteredOrders, (row) => Number(row.hour), (group) => ({ orders: group.length, onTimeRate: rateFor(group, 'on_time'), avgDelivery: averageField(group, 'delivered_minutes') })).sort((left, right) => Number(left.key) - Number(right.key)) : [], [activePage, filteredOrders])
-  const timeBandData = useMemo(() => activePage === 'sales' ? groupRows(filteredOrders, (row) => row.time_band || 'Unknown', (group) => ({ orders: group.length, gmv: sumField(group, 'gmv'), netRevenue: sumField(group, 'net_revenue'), cm: sumField(group, 'final_cm'), onTimeRate: rateFor(group, 'on_time'), refundRate: summarizeOrders(group).refundRate })) : [], [activePage, filteredOrders])
-  const sourceData = useMemo(() => ['overview', 'sales'].includes(activePage) ? groupRows(filteredOrders, (row) => row.source_system || 'Unknown', (group) => ({ orders: group.length, gmv: sumField(group, 'gmv') })).sort((left, right) => right.orders - left.orders) : [], [activePage, filteredOrders])
+  const hourlyData = useMemo(() => ['overview', 'delivery'].includes(activePage) ? groupRows(filteredOrders, (row) => Number(row.hour), (group) => ({ orders: countOrders(group), onTimeRate: rateFor(group, 'on_time'), avgDelivery: averageField(group, 'delivered_minutes') })).sort((left, right) => Number(left.key) - Number(right.key)) : [], [activePage, filteredOrders])
+  const timeBandData = useMemo(() => activePage === 'sales' ? groupRows(filteredOrders, (row) => row.time_band || 'Unknown', (group) => ({ orders: countOrders(group), gmv: sumField(group, 'gmv'), netRevenue: sumField(group, 'net_revenue'), cm: sumField(group, 'final_cm'), onTimeRate: rateFor(group, 'on_time'), refundRate: summarizeOrders(group).refundRate })) : [], [activePage, filteredOrders])
+  const sourceData = useMemo(() => ['overview', 'sales'].includes(activePage) ? groupRows(filteredOrders, (row) => row.source_system || 'Unknown', (group) => ({ orders: countOrders(group), gmv: sumField(group, 'gmv') })).sort((left, right) => right.orders - left.orders) : [], [activePage, filteredOrders])
   const discountData = useMemo(() => {
     if (activePage !== 'sales') return []
-    const discountValues = filteredOrders.map((row) => numberValue(row.discount) ?? 0)
+    const aggregated = filteredOrders.some((row) => row.__aggregate)
+    const discountValues = aggregated ? [] : filteredOrders.map((row) => numberValue(row.discount) ?? 0)
     const positiveDiscounts = discountValues.filter((value) => value > 0).sort((left, right) => left - right)
     const threshold = positiveDiscounts.length ? positiveDiscounts[Math.floor(positiveDiscounts.length * 0.65)] : 0
     return groupRows(filteredOrders, (row) => {
+      if (row.__aggregate) return row.discount_bucket || 'No discount'
       const discount = numberValue(row.discount) ?? 0
       return discount <= 0 ? 'No discount' : discount <= threshold ? 'Lower discount' : 'Higher discount'
-    }, (group) => ({ orders: group.length, avgDiscount: averageField(group, 'discount'), avgGmv: averageField(group, 'gmv'), avgNetRevenue: averageField(group, 'net_revenue'), avgFinalCm: averageField(group, 'final_cm') }))
+    }, (group) => ({ orders: countOrders(group), avgDiscount: averageField(group, 'discount'), avgGmv: averageField(group, 'gmv'), avgNetRevenue: averageField(group, 'net_revenue'), avgFinalCm: averageField(group, 'final_cm') }))
   }, [activePage, filteredOrders])
   const deliveryOutcome = useMemo(() => {
     if (activePage !== 'delivery') return []
+    const aggregateRows = filteredOrders.filter((row) => row.__aggregate)
+    if (aggregateRows.length) {
+      const onTime = aggregateRows.reduce((count, row) => count + row.on_time_count, 0)
+      const known = aggregateRows.reduce((count, row) => count + row.on_time_known_count, 0)
+      return [{ key: 'On time', count: onTime }, { key: 'Late', count: known - onTime }]
+    }
     const knownRows = filteredOrders.filter((row) => booleanValue(row.on_time) !== null)
     return [
       { key: 'On time', count: knownRows.filter((row) => booleanValue(row.on_time)).length },
@@ -449,6 +500,7 @@ function App() {
     ]
   }, [activePage, filteredOrders])
   const delayData = useMemo(() => activePage === 'delivery' ? groupRows(filteredOrders, (row) => {
+    if (row.__aggregate) return row.delay_band || 'Unavailable'
     const delivered = numberValue(row.delivered_minutes)
     const promised = numberValue(row.promised_minutes)
     if (delivered === null || promised === null) return 'Unavailable'
@@ -457,14 +509,14 @@ function App() {
     if (delay <= 5) return '1–5 min late'
     if (delay <= 10) return '6–10 min late'
     return '11+ min late'
-  }, (group) => ({ orders: group.length })).sort((left, right) => right.orders - left.orders) : [], [activePage, filteredOrders])
-  const refundDaily = useMemo(() => activePage === 'refunds' ? groupRows(filteredOrders.filter((row) => booleanValue(row.refund_flag) === true), orderDate, (group) => ({ refundGmv: sumRefundMagnitude(group), refunds: group.length })).filter((row) => row.key).sort((left, right) => left.key.localeCompare(right.key)) : [], [activePage, filteredOrders])
-  const promoData = useMemo(() => activePage === 'refunds' ? groupRows(filteredOrders, (row) => row.promo_code || '(No promo)', (group) => ({ orders: group.length, refunds: group.filter((row) => booleanValue(row.refund_flag) === true).length, refundRate: summarizeOrders(group).refundRate, netRevenue: sumField(group, 'net_revenue'), refundedGmv: sumRefundMagnitude(group) })).sort((left, right) => right.orders - left.orders).slice(0, 12) : [], [activePage, filteredOrders])
-  const cityRefundData = useMemo(() => activePage === 'refunds' ? groupRows(filteredOrders, (row) => row.city || 'Unknown', (group) => ({ orders: group.length, refunds: summarizeOrders(group).refundCount, refundRate: summarizeOrders(group).refundRate, refundGmv: sumRefundMagnitude(group) })).sort((left, right) => right.refundRate - left.refundRate) : [], [activePage, filteredOrders])
+  }, (group) => ({ orders: countOrders(group) })).sort((left, right) => right.orders - left.orders) : [], [activePage, filteredOrders])
+  const refundDaily = useMemo(() => activePage === 'refunds' ? groupRows(filteredOrders.filter((row) => booleanValue(row.refund_flag) === true), orderDate, (group) => ({ refundGmv: sumRefundMagnitude(group), refunds: countOrders(group) })).filter((row) => row.key).sort((left, right) => left.key.localeCompare(right.key)) : [], [activePage, filteredOrders])
+  const promoData = useMemo(() => activePage === 'refunds' ? groupRows(filteredOrders, (row) => row.promo_code || '(No promo)', (group) => ({ orders: countOrders(group), refunds: summarizeOrders(group).refundCount, refundRate: summarizeOrders(group).refundRate, netRevenue: sumField(group, 'net_revenue'), refundedGmv: sumRefundMagnitude(group) })).sort((left, right) => right.orders - left.orders).slice(0, 12) : [], [activePage, filteredOrders])
+  const cityRefundData = useMemo(() => activePage === 'refunds' ? groupRows(filteredOrders, (row) => row.city || 'Unknown', (group) => ({ orders: countOrders(group), refunds: summarizeOrders(group).refundCount, refundRate: summarizeOrders(group).refundRate, refundGmv: sumRefundMagnitude(group) })).sort((left, right) => right.refundRate - left.refundRate) : [], [activePage, filteredOrders])
   const experimentSummary = useMemo(() => {
     if (activePage !== 'experiment') return {}
     const groups = groupRows(filteredExperiment, (row) => row.experiment_group || 'Unassigned', (group) => ({
-      orders: group.length,
+      orders: countOrders(group),
       averageGmv: averageField(group, 'gmv'),
       averageNetRevenue: averageField(group, 'net_revenue'),
       averageFinalCm: averageField(group, 'final_cm'),
@@ -485,14 +537,14 @@ function App() {
     const peakHour = [...hourlyData].sort((left, right) => right.orders - left.orders)[0]
     const topGmv = cityData[0]
     const riskCities = cityData.filter((city) => city.finalCm < 0).sort((left, right) => left.finalCm - right.finalCm)
-    const negativeCmOrders = filteredOrders.reduce((count, row) => count + (numberValue(row.final_cm) < 0 ? 1 : 0), 0)
+    const negativeCmOrders = filteredOrders.reduce((count, row) => count + (row.__aggregate ? row.negative_cm_order_count : numberValue(row.final_cm) < 0 ? 1 : 0), 0)
     return [
       { icon: TrendingUp, label: 'Highest GMV city', value: topGmv.key, detail: formatCurrency(topGmv.gmv), tone: 'blue' },
       { icon: Wallet, label: 'Most profitable city', value: mostProfitable.key, detail: `${formatCurrency(mostProfitable.finalCm)} final contribution`, tone: 'teal' },
       { icon: AlertTriangle, label: 'Highest refund rate', value: highestRefund.key, detail: PERCENT.format(highestRefund.refundRate), tone: 'amber' },
       { icon: Truck, label: 'Best delivery performance', value: bestDelivery.key, detail: `${PERCENT.format(bestDelivery.onTimeRate)} on time`, tone: 'teal' },
       { icon: Clock3, label: 'Peak ordering hour', value: `${String(peakHour?.key ?? '').padStart(2, '0')}:00`, detail: `${formatNumber(peakHour?.orders)} orders`, tone: 'blue' },
-      { icon: AlertTriangle, label: 'Order-level CM risk', value: `${formatNumber(negativeCmOrders)} negative-CM orders`, detail: `${PERCENT.format(negativeCmOrders / filteredOrders.length)} of selected orders`, tone: negativeCmOrders ? 'amber' : 'teal' },
+      { icon: AlertTriangle, label: 'Order-level CM risk', value: `${formatNumber(negativeCmOrders)} negative-CM orders`, detail: `${PERCENT.format(negativeCmOrders / countOrders(filteredOrders))} of selected orders`, tone: negativeCmOrders ? 'amber' : 'teal' },
       { icon: AlertTriangle, label: 'Contribution watch', value: riskCities.length ? `${riskCities.length} city${riskCities.length === 1 ? '' : 'ies'} below zero` : 'No negative city total', detail: riskCities.slice(0, 2).map((city) => city.key).join(', ') || 'Current selection', tone: riskCities.length ? 'amber' : 'teal' },
     ]
   }, [activePage, cityData, filteredOrders, hourlyData])
@@ -549,7 +601,7 @@ function App() {
           {NAVIGATION.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-item ${activePage === id ? 'active' : ''}`} onClick={() => { setActivePage(id); setSidebarOpen(false) }}><Icon size={17} /><span>{label}</span>{activePage === id && <span className="nav-active-dot" />}</button>)}
         </nav>
         <div className="sidebar-bottom">
-          <div className="data-status"><span className="status-dot" /><span>Data connected</span><small>{formatNumber(orderRows.length)} order rows</small></div>
+          <div className="data-status"><span className="status-dot" /><span>Data connected</span><small>{formatNumber(countOrders(orderRows))} order rows</small></div>
           <div className="sidebar-footer"><span>Quick Commerce</span><span>v1.0</span></div>
         </div>
       </aside>
@@ -558,7 +610,7 @@ function App() {
         <header className="topbar">
           <button className="mobile-menu icon-button" onClick={() => setSidebarOpen(true)} aria-label="Open navigation"><Menu size={19} /></button>
           <div className="breadcrumb"><span>Analytics</span><span className="breadcrumb-slash">/</span><b>{pageCopy[0]}</b></div>
-          <div className="topbar-actions"><span className="data-date"><CalendarDays size={15} /> {orderRows.length ? `${formatNumber(filteredOrders.length)} orders in view` : 'No data loaded'}</span><button className="theme-toggle icon-button" onClick={() => setDarkMode((value) => !value)} title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'} aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>{darkMode ? <Sun size={17} /> : <Moon size={17} />}</button><button className="avatar-button" title="Analyst profile">NA</button></div>
+          <div className="topbar-actions"><span className="data-date"><CalendarDays size={15} /> {orderRows.length ? `${formatNumber(kpis.orders)} orders in view` : 'No data loaded'}</span><button className="theme-toggle icon-button" onClick={() => setDarkMode((value) => !value)} title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'} aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>{darkMode ? <Sun size={17} /> : <Moon size={17} />}</button><button className="avatar-button" title="Analyst profile">NA</button></div>
         </header>
 
         <div className="page-content">
@@ -574,7 +626,7 @@ function App() {
           {activePage === 'refunds' && <RefundPage kpis={kpis} cityRefundData={cityRefundData} refundDaily={refundDaily} promoData={promoData} />}
           {activePage === 'experiment' && <ExperimentPage rows={filteredExperiment} summary={experimentSummary} />}
           {activePage === 'cities' && <CityPage cityData={cityData} />}
-          {activePage === 'explorer' && <ExplorerPage rows={visibleRows} total={sortedRows.length} search={search} setSearch={setSearch} sortColumn={sortColumn} sortDirection={sortDirection} changeSort={changeSort} pageNumber={pageNumber} setPageNumber={setPageNumber} pageCount={pageCount} pageSize={pageSize} setPageSize={setPageSize} exportRows={() => exportRows(searchedRows, 'quick-commerce-filtered-orders.csv')} quality={dataQuality} warnings={parseWarnings} />}
+          {activePage === 'explorer' && <ExplorerPage rows={visibleRows} total={sortedRows.length} search={search} setSearch={setSearch} sortColumn={sortColumn} sortDirection={sortDirection} changeSort={changeSort} pageNumber={pageNumber} setPageNumber={setPageNumber} pageCount={pageCount} pageSize={pageSize} setPageSize={setPageSize} exportRows={() => exportRows(searchedRows, 'quick-commerce-filtered-orders.csv')} quality={dataQuality} warnings={parseWarnings} loading={rawExplorerLoading} loadError={rawExplorerError} />}
           <footer className="page-footer"><span>Source: supplied order and experiment CSVs</span><span>Test orders excluded from business metrics</span></footer>
         </div>
       </main>
@@ -588,6 +640,7 @@ function ProgressLine({ label, value }) {
 }
 
 function OverviewPage({ kpis, filteredOrders, dailyTrend, cityData, hourlyData, sourceData, insights, setActivePage }) {
+  const totalOrderCount = countOrders(filteredOrders)
   return (
     <>
       <section className="kpi-grid">
@@ -612,7 +665,15 @@ function OverviewPage({ kpis, filteredOrders, dailyTrend, cityData, hourlyData, 
         <ChartPanel title="Hourly order distribution" subtitle="Demand by local order hour">
           {hourlyData.length ? <ResponsiveContainer width="100%" height="100%"><BarChart data={hourlyData} margin={{ top: 4, right: 8, left: -20, bottom: 0 }}><CartesianGrid vertical={false} stroke="var(--grid)" /><XAxis dataKey="key" tickFormatter={(value) => `${String(value).padStart(2, '0')}`} tickLine={false} axisLine={false} tick={{ fill: 'var(--muted)', fontSize: 10 }} interval={2} /><YAxis tickLine={false} axisLine={false} tick={{ fill: 'var(--muted)', fontSize: 10 }} /><Tooltip labelFormatter={(value) => `${String(value).padStart(2, '0')}:00`} content={<ChartTooltip />} /><Bar dataKey="orders" name="Orders" fill="#00a88f" radius={[4, 4, 0, 0]} maxBarSize={22} /></BarChart></ResponsiveContainer> : <EmptyChart />}
         </ChartPanel>
-        <section className="panel source-panel"><div className="panel-heading"><div><h2>Order sources</h2><p>Share of filtered orders</p></div><button className="text-action" onClick={() => setActivePage('sales')}>Details <ArrowUpRight size={14} /></button></div><div className="source-visual">{sourceData.length ? <><div className="source-donut"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={sourceData} dataKey="orders" nameKey="key" innerRadius="66%" outerRadius="92%" paddingAngle={3} stroke="none">{sourceData.map((item, index) => <Cell key={item.key} fill={COLORS[index % COLORS.length]} />)}</Pie><Tooltip formatter={(value) => formatNumber(value)} /></PieChart></ResponsiveContainer><div className="donut-total"><b>{formatNumber(filteredOrders.length)}</b><span>orders</span></div></div><div className="source-legend">{sourceData.map((item, index) => <div key={item.key}><i style={{ background: COLORS[index % COLORS.length] }} /><span>{item.key}</span><b>{PERCENT.format(item.orders / Math.max(filteredOrders.length, 1))}</b></div>)}</div></> : <EmptyChart />}</div></section>
+        <section className="panel source-panel">
+          <div className="panel-heading"><div><h2>Order sources</h2><p>Share of filtered orders</p></div><button className="text-action" onClick={() => setActivePage('sales')}>Details <ArrowUpRight size={14} /></button></div>
+          <div className="source-visual">
+            {sourceData.length ? <>
+              <div className="source-donut"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={sourceData} dataKey="orders" nameKey="key" innerRadius="66%" outerRadius="92%" paddingAngle={3} stroke="none">{sourceData.map((item, index) => <Cell key={item.key} fill={COLORS[index % COLORS.length]} />)}</Pie><Tooltip formatter={(value) => formatNumber(value)} /></PieChart></ResponsiveContainer><div className="donut-total"><b>{formatNumber(totalOrderCount)}</b><span>orders</span></div></div>
+              <div className="source-legend">{sourceData.map((item, index) => <div key={item.key}><i style={{ background: COLORS[index % COLORS.length] }} /><span>{item.key}</span><b>{PERCENT.format(item.orders / Math.max(totalOrderCount, 1))}</b></div>)}</div>
+            </> : <EmptyChart />}
+          </div>
+        </section>
       </div>
     </>
   )
@@ -658,7 +719,7 @@ function DeliveryPage({ filteredOrders, deliveryOutcome, cityData, hourlyData, d
   const deliveryCities = [...cityData].sort((left, right) => right.onTimeRate - left.onTimeRate)
   const riderCosts = [...cityData].sort((left, right) => right.averageRiderCost - left.averageRiderCost)
   const metrics = summarizeOrders(filteredOrders)
-  const onTimeKnown = filteredOrders.filter((row) => booleanValue(row.on_time) !== null).length
+  const onTimeKnown = filteredOrders.reduce((count, row) => count + (row.__aggregate ? row.on_time_known_count : booleanValue(row.on_time) !== null ? 1 : 0), 0)
   return (
     <>
       <section className="kpi-grid compact-grid"><KpiCard compact label="On-time delivery rate" value={PERCENT.format(metrics.onTimeRate)} note={`${formatNumber(onTimeKnown)} known statuses`} icon={Truck} tone="teal" /><KpiCard compact label="Avg promised time" value={`${metrics.averagePromisedMinutes.toFixed(1)} min`} note="Valid promise values" icon={Clock3} tone="blue" /><KpiCard compact label="Avg delivered time" value={`${metrics.averageDeliveryMinutes.toFixed(1)} min`} note="Valid delivery values" icon={Timer} tone="indigo" /><KpiCard compact label="Avg rider cost / order" value={formatCurrency(averageField(filteredOrders, 'rider_cost_per_order'), true)} note="Across selected orders" icon={Wallet} tone="amber" /></section>
@@ -705,7 +766,7 @@ function ExperimentPage({ rows, summary }) {
   const revenueDifference = control.averageNetRevenue ? ((treatment.averageNetRevenue - control.averageNetRevenue) / Math.abs(control.averageNetRevenue)) * 100 : null
   return (
     <>
-      <div className="experiment-banner"><div className="experiment-mark"><FlaskConical size={20} /></div><div><b>Free delivery experiment</b><span>Independent cohort analysis · {formatNumber(rows.length)} filtered records · {selectedGroups.length} group{selectedGroups.length === 1 ? '' : 's'} present</span></div><div className="experiment-caveat">Association only. No causal or statistical significance claim is made.</div></div>
+      <div className="experiment-banner"><div className="experiment-mark"><FlaskConical size={20} /></div><div><b>Free delivery experiment</b><span>Independent cohort analysis · {formatNumber(countOrders(rows))} filtered records · {selectedGroups.length} group{selectedGroups.length === 1 ? '' : 's'} present</span></div><div className="experiment-caveat">Association only. No causal or statistical significance claim is made.</div></div>
       <div className="comparison-grid">{comparisons.map((metric) => <MetricComparison key={metric.key} metric={metric.label} control={control[metric.key] || 0} treatment={treatment[metric.key] || 0} formatter={metric.format} />)}</div>
       <section className="panel experiment-readout"><div className="panel-heading"><div><h2>What the comparison says</h2><p>Observed differences for the current experiment filters</p></div><Activity size={17} className="panel-heading-icon" /></div><div className="readout-columns"><div className="readout-callout"><span>Final contribution / order</span><strong className={profitDifference === null ? '' : profitDifference >= 0 ? 'positive' : 'negative'}>{profitDifference === null ? 'Baseline unavailable' : `${profitDifference >= 0 ? '+' : ''}${profitDifference.toFixed(1)}%`}</strong><p>{profitDifference === null ? 'Control group has no usable baseline.' : `Free delivery shows ${profitDifference >= 0 ? 'higher' : 'lower'} average final contribution per order in this filtered sample.`}</p></div><div className="readout-callout"><span>Net revenue / order</span><strong className={revenueDifference === null ? '' : revenueDifference >= 0 ? 'positive' : 'negative'}>{revenueDifference === null ? 'Baseline unavailable' : `${revenueDifference >= 0 ? '+' : ''}${revenueDifference.toFixed(1)}%`}</strong><p>{revenueDifference === null ? 'Control group has no usable baseline.' : `Free delivery shows ${revenueDifference >= 0 ? 'higher' : 'lower'} average net revenue per order in this filtered sample.`}</p></div><div className="readout-note"><AlertTriangle size={17} /><p>Group differences are descriptive associations only. Random assignment, sample-size adequacy, and test-design details are not established in the supplied files, so this dashboard does not infer causation or statistical significance.</p></div></div></section>
       <section className="panel experiment-data"><div className="panel-heading"><div><h2>Experiment cohort summary</h2><p>Experiment rows remain separate from the order fact dataset</p></div></div><div className="table-wrap"><table><thead><tr><th>Experiment group</th><th>Orders</th><th>Avg GMV</th><th>Avg net revenue</th><th>Avg final CM</th><th>Refund rate</th><th>On time</th></tr></thead><tbody>{Object.entries(summary).map(([key, value]) => <tr key={key}><td><span className={`group-pill ${key === 'free_delivery' ? 'treatment' : ''}`}>{titleCase(key)}</span></td><td>{formatNumber(value.orders)}</td><td>{formatCurrency(value.averageGmv, true)}</td><td>{formatCurrency(value.averageNetRevenue, true)}</td><td className={value.averageFinalCm < 0 ? 'negative' : ''}>{formatCurrency(value.averageFinalCm, true)}</td><td>{PERCENT.format(value.refundRate)}</td><td>{PERCENT.format(value.onTimeRate)}</td></tr>)}</tbody></table>{!Object.keys(summary).length && <EmptyChart />}</div></section>
@@ -722,7 +783,7 @@ function CityPage({ cityData }) {
   )
 }
 
-function ExplorerPage({ rows, total, search, setSearch, sortColumn, sortDirection, changeSort, pageNumber, setPageNumber, pageCount, pageSize, setPageSize, exportRows, quality, warnings }) {
+function ExplorerPage({ rows, total, search, setSearch, sortColumn, sortDirection, changeSort, pageNumber, setPageNumber, pageCount, pageSize, setPageSize, exportRows, quality, warnings, loading, loadError }) {
   const SortIcon = sortDirection === 'asc' ? ArrowUp : ArrowDown
   const missingOrderValues = Object.values(quality?.missing || {}).reduce((sum, count) => sum + count, 0)
   const missingExperimentValues = Object.values(quality?.missingExperiment || {}).reduce((sum, count) => sum + count, 0)
@@ -731,13 +792,15 @@ function ExplorerPage({ rows, total, search, setSearch, sortColumn, sortDirectio
   return (
     <>
       <div className="explorer-toolbar"><div className="record-count"><Database size={16} /><b>{formatNumber(total)}</b><span>records match the current filters</span></div><div className="explorer-actions"><label className="search-box"><Search size={16} /><input value={search} onChange={(event) => { setSearch(event.target.value); setPageNumber(1) }} placeholder="Search visible columns" /><kbd>Search</kbd>{search && <button onClick={() => { setSearch(''); setPageNumber(1) }} aria-label="Clear search"><X size={14} /></button>}</label><button className="export-button" onClick={exportRows}><Download size={15} /> Export filtered CSV</button></div></div>
+      {loading && <div className="upload-progress"><span className="spinner small" /> Loading full source rows and validation profile for the explorer.</div>}
+      {loadError && <div className="notice error-notice"><AlertTriangle size={16} />{loadError}</div>}
       <section className="panel explorer-panel">
         <div className="table-wrap explorer-wrap">
           <table className="data-table">
             <thead><tr>{SELECTED_COLUMNS.map((column) => <th key={column}><button className="sort-button" onClick={() => changeSort(column)}>{titleCase(column)}{sortColumn === column && <SortIcon size={13} />}</button></th>)}</tr></thead>
             <tbody>{rows.map((row, index) => <tr key={`${row.order_id || 'row'}-${index}`} className={booleanValue(row.is_test) ? 'test-row' : ''}>{SELECTED_COLUMNS.map((column) => <td key={column}>{formatCell(row[column], column)}</td>)}</tr>)}</tbody>
           </table>
-          {!rows.length && <EmptyChart text="No records match this search and filter combination." />}
+          {!rows.length && <EmptyChart text={loading ? 'Preparing the raw-data table…' : loadError ? 'Use Upload orders and Upload experiment to load the explorer.' : 'No records match this search and filter combination.'} />}
         </div>
         <div className="table-pagination">
           <span>Showing {total ? formatNumber((pageNumber - 1) * pageSize + 1) : 0}–{formatNumber(Math.min(pageNumber * pageSize, total))} of {formatNumber(total)}</span>

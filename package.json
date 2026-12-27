@@ -4,7 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "predev": "node scripts/build-aggregates.js",
     "dev": "vite",
+    "prebuild": "node scripts/build-aggregates.js",
     "build": "vite build",
     "lint": "oxlint",
     "preview": "vite preview"

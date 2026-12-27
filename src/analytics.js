@@ -30,6 +30,31 @@ export function orderDate(row) {
   return String(row.created_ist || row.created_at || row.order_date || '').slice(0, 10)
 }
 
+export function countOrders(rows) {
+  return rows.reduce((total, row) => total + (row.__aggregate ? numberValue(row.order_count) ?? 0 : 1), 0)
+}
+
+export function hydrateAggregate(payload) {
+  const dimensionCount = payload.dimensions.length
+
+  return payload.rows.map((values) => {
+    const row = Object.fromEntries(payload.dimensions.map((field, index) => [field, values[index] || '']))
+    let index = dimensionCount
+    row.order_count = values[index++]
+    for (const field of payload.sum_fields) row[field] = values[index++]
+    for (const field of payload.count_fields) row[`${field}_count`] = values[index++]
+    row.refund_count = values[index++]
+    row.on_time_count = values[index++]
+    row.on_time_known_count = values[index++]
+    row.negative_cm_order_count = values[index++]
+    row.refund_flag = booleanValue(row.refund_flag)
+    row.on_time = booleanValue(row.on_time)
+    row.hour = row.hour === '' ? '' : Number(row.hour)
+    row.__aggregate = true
+    return row
+  })
+}
+
 export function filterOrders(rows, filters, includeTest = false) {
   return rows.filter((row) => {
     if (!includeTest && booleanValue(row.is_test) === true) return false
@@ -62,6 +87,11 @@ export function averageField(rows, field) {
   let count = 0
   for (const row of rows) {
     const value = numberValue(row[field])
+    if (row.__aggregate) {
+      total += value ?? 0
+      count += numberValue(row[`${field}_count`]) ?? 0
+      continue
+    }
     if (value !== null) {
       total += value
       count += 1
@@ -74,6 +104,11 @@ export function rateFor(rows, field) {
   let known = 0
   let positive = 0
   for (const row of rows) {
+    if (row.__aggregate && field === 'on_time') {
+      known += numberValue(row.on_time_known_count) ?? 0
+      positive += numberValue(row.on_time_count) ?? 0
+      continue
+    }
     const value = booleanValue(row[field])
     if (value !== null) {
       known += 1
@@ -97,16 +132,17 @@ export function summarizeOrders(rows) {
   const gmv = sumField(rows, 'gmv')
   const netRevenue = sumField(rows, 'net_revenue')
   const finalCm = sumField(rows, 'final_cm')
-  const refundCount = rows.reduce((count, row) => count + (booleanValue(row.refund_flag) === true ? 1 : 0), 0)
+  const orders = countOrders(rows)
+  const refundCount = rows.reduce((count, row) => count + (row.__aggregate ? numberValue(row.refund_count) ?? 0 : booleanValue(row.refund_flag) === true ? 1 : 0), 0)
   return {
-    orders: rows.length,
+    orders,
     gmv,
     netRevenue,
     finalCm,
-    averageOrderValue: rows.length ? gmv / rows.length : 0,
+    averageOrderValue: orders ? gmv / orders : 0,
     cmPercent: gmv ? finalCm / gmv : 0,
     onTimeRate: rateFor(rows, 'on_time'),
-    refundRate: rows.length ? refundCount / rows.length : 0,
+    refundRate: orders ? refundCount / orders : 0,
     refundCount,
     refundedGmv: sumRefundMagnitude(rows),
     averageDeliveryMinutes: averageField(rows, 'delivered_minutes'),
