@@ -156,7 +156,7 @@ function loadCsv(source, byteSize, onProgress) {
     input.then((blob) => {
       onProgress(50)
       Papa.parse(blob, {
-        worker: true,
+        worker: false,
         header: true,
         dynamicTyping: true,
         skipEmptyLines: true,
