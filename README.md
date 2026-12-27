@@ -9,9 +9,9 @@ npm ci
 npm run dev
 ```
 
-## Load data
+## Data sources
 
-The source CSVs are intentionally not included in this public repository. After opening the dashboard, use **Upload orders** to load `dashboard_orders.csv` and **Upload experiment** to load `dashboard_experiment.csv` from your local machine.
+The supplied `dashboard_orders.csv` and `dashboard_experiment.csv` files are included under `public/data/` and load automatically when the dashboard opens. The dashboard also provides upload controls if you want to analyze replacement CSVs.
 
 The orders and experiment files are analyzed separately. Test orders are excluded from business metrics. The dashboard includes filterable KPIs and charts, an experiment comparison, a searchable and paginated explorer, and data-quality checks.
 
