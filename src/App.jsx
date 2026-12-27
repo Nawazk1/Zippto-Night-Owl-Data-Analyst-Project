@@ -133,28 +133,51 @@ function loadCsv(source, byteSize, onProgress) {
     const rows = []
     let fields = []
     const errors = []
-    Papa.parse(source, {
-      download: typeof source === 'string',
-      worker: true,
-      header: true,
-      dynamicTyping: true,
-      skipEmptyLines: true,
-      chunkSize: 1024 * 1024,
-      chunk(result) {
-        if (!fields.length) fields = result.meta.fields || []
-        errors.push(...result.errors)
-        rows.push(...result.data)
-        const cursor = result.meta.cursor || 0
-        onProgress(byteSize ? Math.min(98, Math.round((cursor / byteSize) * 100)) : Math.min(98, Math.round(rows.length / 30000)))
-      },
-      complete() {
-        onProgress(100)
-        resolve({ rows, fields, errors })
-      },
-      error(error) {
-        reject(error)
-      },
-    })
+    const input = typeof source === 'string'
+      ? fetch(source).then(async (response) => {
+        if (!response.ok) throw new Error(`CSV request failed (${response.status}): ${source}`)
+        if (!response.body) return response.blob()
+
+        const reader = response.body.getReader()
+        const chunks = []
+        const contentLength = Number(response.headers.get('content-length')) || byteSize
+        let received = 0
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          chunks.push(value)
+          received += value.byteLength
+          onProgress(contentLength ? Math.min(45, Math.round((received / contentLength) * 45)) : 5)
+        }
+        return new Blob(chunks, { type: response.headers.get('content-type') || 'text/csv' })
+      })
+      : Promise.resolve(source)
+
+    input.then((blob) => {
+      onProgress(50)
+      Papa.parse(blob, {
+        worker: true,
+        header: true,
+        dynamicTyping: true,
+        skipEmptyLines: true,
+        chunkSize: 1024 * 1024,
+        chunk(result) {
+          if (!fields.length) fields = result.meta.fields || []
+          errors.push(...result.errors)
+          rows.push(...result.data)
+          const cursor = result.meta.cursor || 0
+          const progress = byteSize ? Math.round((cursor / byteSize) * 48) : Math.round(rows.length / 30000)
+          onProgress(Math.min(98, 50 + progress))
+        },
+        complete() {
+          onProgress(100)
+          resolve({ rows, fields, errors })
+        },
+        error(error) {
+          reject(error)
+        },
+      })
+    }).catch(reject)
   })
 }
 
