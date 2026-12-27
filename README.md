@@ -1,16 +1,25 @@
-# React + Vite
+# Quick Commerce Delivery & Business Analytics Dashboard
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+A responsive React dashboard for quick-commerce order, revenue, delivery, refund, city, and A/B experiment analysis. Built with React, Vite, Recharts, and Tailwind CSS.
 
-Currently, two official plugins are available:
+## Run locally
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+```bash
+npm ci
+npm run dev
+```
 
-## React Compiler
+## Load data
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+The source CSVs are intentionally not included in this public repository. After opening the dashboard, use **Upload orders** to load `dashboard_orders.csv` and **Upload experiment** to load `dashboard_experiment.csv` from your local machine.
 
-## Expanding the Oxlint configuration
+The orders and experiment files are analyzed separately. Test orders are excluded from business metrics. The dashboard includes filterable KPIs and charts, an experiment comparison, a searchable and paginated explorer, and data-quality checks.
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+## Build and deploy
+
+```bash
+npm run lint
+npm run build
+```
+
+For Vercel, use the repository root as the Root Directory, `npm run build` as the Build Command, and `dist` as the Output Directory. No environment variables are required for the CSV-upload mode.

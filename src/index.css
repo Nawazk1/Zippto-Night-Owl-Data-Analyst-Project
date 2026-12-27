@@ -1,0 +1,37 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap');
+@import "tailwindcss";
+
+:root {
+  font-family: 'DM Sans', 'Segoe UI', sans-serif;
+  color: #233144;
+  background: #f3f6fa;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+  font-weight: 400;
+  --page: #f3f6fa;
+  --surface: #ffffff;
+  --surface-muted: #f8fafc;
+  --text: #233144;
+  --text-strong: #17263a;
+  --muted: #78889a;
+  --muted-strong: #56697f;
+  --border: #e4eaf0;
+  --grid: #edf1f5;
+  --shadow: 0 5px 18px rgba(30, 55, 82, 0.045);
+  --accent: #2878ff;
+  --teal: #00a88f;
+  --sidebar: #102338;
+  --sidebar-soft: #1a3047;
+}
+
+* { box-sizing: border-box; }
+html { min-width: 320px; min-height: 100%; }
+body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--page); }
+button, input, select { font: inherit; }
+button { cursor: pointer; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #6fa7ff; outline-offset: 2px; }
+#root { min-height: 100vh; }
+::selection { color: #102338; background: #cfe2ff; }
